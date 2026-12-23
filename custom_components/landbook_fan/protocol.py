@@ -20,6 +20,7 @@ import contextlib
 import hashlib
 import logging
 import struct
+import time
 
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
@@ -295,6 +296,10 @@ class FanConnection:
         self._packet_id = 1000
         self._reader_task: asyncio.Task | None = None
         self._ack_waiters: dict[int, asyncio.Future] = {}
+        # Futures waiting for the next reported value of a tag (write confirmation).
+        self._tag_waiters: dict[int, list[tuple[asyncio.Future, Callable[[object], bool]]]] = {}
+        self.last_rx = time.monotonic()
+        self.connected_at = time.monotonic()
 
     # --- low level ---
     def _next_pid(self) -> int:
@@ -324,7 +329,58 @@ class FanConnection:
             raise FanError(f"read failed: {err}") from err
         if not data:
             raise FanError("connection closed by peer")
+        self.last_rx = time.monotonic()
         return self._assembler.feed(data)
+
+    def quiet_for(self) -> float:
+        """Seconds since the fan last sent us anything on this session."""
+        return time.monotonic() - self.last_rx
+
+    def register_tag(self, tag: int, accept: Callable[[object], bool]) -> asyncio.Future:
+        """Return a future resolved with the first value reported for `tag` that `accept`s.
+
+        Values that don't pass (an old snapshot still in flight) are ignored, so only
+        the fan's own report of the new value counts as confirmation. Register before
+        sending the command so a fast reply cannot be missed.
+        """
+        fut: asyncio.Future = asyncio.get_running_loop().create_future()
+        self._tag_waiters.setdefault(tag, []).append((fut, accept))
+        return fut
+
+    async def wait_tag(self, fut: asyncio.Future, timeout: float) -> object | None:
+        """Wait for a future from register_tag; None if no accepted value came in time.
+
+        The future stays registered, so it can be waited on again (for example after
+        asking the fan for a fresh snapshot).
+        """
+        try:
+            return await asyncio.wait_for(asyncio.shield(fut), timeout)
+        except TimeoutError:
+            return None
+
+    def drop_waiter(self, tag: int, fut: asyncio.Future) -> None:
+        self._tag_waiters[tag] = [w for w in self._tag_waiters.get(tag, []) if w[0] is not fut]
+        if not fut.done():
+            fut.cancel()
+
+    def _resolve_tags(self, report: dict[int, object]) -> None:
+        for tag, value in report.items():
+            waiters = self._tag_waiters.get(tag)
+            if not waiters:
+                continue
+            keep = []
+            for fut, accept in waiters:
+                if fut.done():
+                    continue
+                if accept(value):
+                    fut.set_result(value)
+                else:
+                    keep.append((fut, accept))
+            self._tag_waiters[tag] = keep
+
+    def session_age(self) -> float:
+        """Seconds since the handshake finished on this session."""
+        return time.monotonic() - self.connected_at
 
     # --- public ---
     async def connect(self) -> None:
@@ -374,6 +430,7 @@ class FanConnection:
                     )
                     if result == 0:
                         _LOGGER.debug("handshake: login OK, encryption on")
+                        self.connected_at = time.monotonic()
                         return
                     raise FanAuthError(f"login rejected (result={result})")
         raise FanAuthError("no login result (p5) received")
@@ -410,8 +467,10 @@ class FanConnection:
                 except Exception as err:  # tolerate a bad frame in the loop
                     _LOGGER.debug("could not decode cmd %s (raw %s): %s", cmd, payload.hex(), err)
                     continue
-                if report and self._on_report:
-                    self._on_report(report)
+                if report:
+                    self._resolve_tags(report)
+                    if self._on_report:
+                        self._on_report(report)
             elif cmd == CMD_WRITE_ACK:
                 _LOGGER.debug("write ack received")
             elif cmd not in (CMD_PONG, CMD_PING):
@@ -473,3 +532,9 @@ class FanConnection:
             with contextlib.suppress(Exception):
                 await asyncio.wait_for(self._writer.wait_closed(), _CLOSE_TIMEOUT)
         self._reader = self._writer = None
+        # Wake anyone waiting for a confirmation: no report will come on this session.
+        for waiters in self._tag_waiters.values():
+            for fut, _accept in waiters:
+                if not fut.done():
+                    fut.set_result(None)
+        self._tag_waiters.clear()

@@ -83,8 +83,9 @@ class LandbookFan(LandbookEntity, FanEntity):
         preset_mode: str | None = None,
         **kwargs: Any,
     ) -> None:
-        if not self.is_on:
-            await self.hub.async_write(TAG_POWER, True, is_bool=True)
+        # Always send power on: the write is confirmed against the fan's own report,
+        # so a state HA only remembers (possibly stale) never skips the command.
+        await self.hub.async_write(TAG_POWER, True, is_bool=True)
         if percentage is not None and percentage > 0:
             await self.async_set_percentage(percentage)
         if preset_mode is not None:

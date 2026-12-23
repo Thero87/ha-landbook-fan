@@ -29,3 +29,8 @@ Protocol work builds on [ha-oukitel-powerstation](https://github.com/rzemykers/h
   "re-authenticate" prompt, where you paste the new key. You get the key from the Landbook
   cloud's device list (`authKey` field), for example by proxying the app with mitmproxy.
 - Landbook keeps working alongside HA.
+- **Commands are confirmed.** The fan sometimes ignores a command, mostly one that arrives
+  right after it accepts a new connection. HA now waits for the fan to report the new value
+  and resends (up to 3 tries) if it doesn't; a command that still isn't taken shows an error.
+- The fan drops quiet connections often. HA reconnects within seconds and only shows the
+  fan as unavailable if it stays unreachable for a minute.

@@ -55,4 +55,24 @@ MODE_IDS: Final = {name: value for value, name in MODES.items()}
 
 TIMER_OPTIONS: Final = ["off"] + [f"{h}h" for h in range(1, 13)]
 
-RECONNECT_DELAY_S: Final = 10
+RECONNECT_DELAY_S: Final = 5
+
+# The fan often stops answering on a session after a short while but takes a fresh
+# connection at once. Stay "available" across such quick reconnects and only report
+# the fan unavailable after this many seconds without a working session.
+UNAVAILABLE_GRACE_S: Final = 60
+
+# A session that has sent nothing for this long is treated as gone quiet: a command
+# opens a fresh session first instead of being written into a dead one.
+STALE_SESSION_S: Final = 8
+
+# The fan ignores commands that arrive right after it accepts a new session (seen on
+# Dec 21 2026: a Bedtime command sent <1 s after a reconnect was lost). Commands on a
+# session younger than this wait out the rest first.
+SESSION_SETTLE_S: Final = 1.5
+
+# Write confirmation: wait this long for the fan to report the new value by itself,
+# then ask for a snapshot and wait CONFIRM_TIMEOUT_S more. Up to WRITE_ATTEMPTS sends.
+REPORT_WAIT_S: Final = 1.0
+CONFIRM_TIMEOUT_S: Final = 2.5
+WRITE_ATTEMPTS: Final = 3
